@@ -474,6 +474,37 @@ class RankingOrderTests(unittest.TestCase):
 
 
 class CatalogAndWikiTests(unittest.TestCase):
+    def test_rebuilds_a_missing_fts_index_from_existing_chunks(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            source = root / "note.txt"
+            source.write_text("searchable evidence", encoding="utf-8")
+            settings = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                },
+                env_file=None,
+            )
+            database = home / "index.sqlite3"
+            with Catalog(database) as catalog:
+                catalog.sync(scan_tree(settings), settings.max_file_bytes)
+
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute("DROP TABLE catalog_search")
+                connection.commit()
+            finally:
+                connection.close()
+
+            with Catalog(database) as catalog:
+                hits = catalog.search("searchable")
+
+            self.assertEqual([hit.relative_path for hit in hits], ["note.txt"])
+
     def test_scan_errors_preserve_existing_catalog_entries(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

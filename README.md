@@ -58,6 +58,8 @@ SAVE_YOUR_MEMORY_HOME              생성 데이터
 - symlink, junction, Windows reparse point를 따라가지 않으며 원본 루트 자체도 허용하지 않습니다.
 - 생성 위키가 원본 아래에 있어도 다시 인덱싱하지 않습니다.
 - 파일과 인덱싱 설정에 변경이 없으면 내용을 다시 추출하지 않습니다.
+- 동시에 실행된 `index` 작업은 생성 인덱스와 위키의 경쟁 갱신을 막도록 단일 writer lock을 사용합니다.
+- 인덱싱이 중단되면 다음 `index` 실행에서 생성 위키를 자동으로 복구합니다.
 - `venv`, `site-packages`, `build`, `dist`, CSV 같은 캐시/배포성 파일은 기본 제외됩니다.
 - 본문을 읽을 수 없는 파일도 상대 경로 전용 청크를 만들어 파일명으로 검색할 수 있습니다.
 - 삭제된 원본은 플러그인이 관리하는 카탈로그와 위키 페이지만 정리합니다.
@@ -71,6 +73,7 @@ SAVE_YOUR_MEMORY_HOME              생성 데이터
 - 레거시 PPT는 LibreOffice `soffice --headless --convert-to pptx --outdir` 또는
   Windows PowerPoint COM 자동화로 비대화형 변환한 뒤 추출합니다.
   변환기가 없으면 파일명/경로 검색만 유지됩니다.
+- Office/XML parser를 사용할 수 없는 환경에서도 해당 파일만 `error` 상태로 남고 전체 인덱싱은 계속됩니다.
 - `pdftotext` 또는 선택적으로 설치된 PyMuPDF를 이용한 PDF 텍스트
 - 추출된 본문은 파일 전체가 아니라 SQLite external-content FTS5 청크로 저장합니다.
 
@@ -94,6 +97,7 @@ SAVE_YOUR_MEMORY_HOME              생성 데이터
 - 한국어 검색을 위한 문자 bigram은 청크별 `ngrams` 컬럼에 함께 저장되며,
   CJK 비중이 높은 자료일수록 FTS 인덱스 크기가 최대 약 2배까지 늘어날 수 있습니다.
 - `catalog_search`는 `catalog_chunks`를 참조하는 external-content FTS5 인덱스이므로 본문 사본을 위한 `catalog_search_content` 테이블을 만들지 않습니다.
+- FTS5 테이블·trigger·행 수를 열 때 확인하며, 손상되거나 비어 있으면 `catalog_chunks`에서 자동 재구축합니다.
 - 한 파일의 여러 청크가 검색되더라도 파일별 최상위 결과 하나로 묶습니다.
 - 검색어가 청크 경계 양쪽에 나뉘면 파일 단위 교집합 검색으로 보완합니다.
 - 변경되지 않고 인덱싱 설정도 같은 파일은 청크를 다시 읽거나 Markdown 페이지를 다시 생성하지 않습니다.
@@ -161,7 +165,7 @@ SAVE_YOUR_MEMORY_CHUNK_BYTES=32768
 python scripts/save_your_memory.py --env-file .env index --json
 ```
 
-첫 실행은 자료량에 따라 오래 걸릴 수 있습니다. 다음 실행부터는 변경된 파일만 처리하며, `SAVE_YOUR_MEMORY_MAX_FILE_BYTES` 또는 `SAVE_YOUR_MEMORY_CHUNK_BYTES`를 바꾸면 필요한 파일을 다시 처리합니다.
+첫 실행은 자료량에 따라 오래 걸릴 수 있습니다. 다음 실행부터는 변경된 파일만 처리하며, `SAVE_YOUR_MEMORY_MAX_FILE_BYTES` 또는 `SAVE_YOUR_MEMORY_CHUNK_BYTES`를 바꾸면 필요한 파일을 다시 처리합니다. 실행이 중단된 흔적이 있으면 다음 실행에서 생성 위키를 복구합니다.
 
 ### 4. 검색
 

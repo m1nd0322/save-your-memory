@@ -213,7 +213,8 @@ class Catalog:
         )
         if entries_exist is not None and version != self.SCHEMA_VERSION:
             self._migrate_legacy(version)
-        self._create_search_index()
+        if not self._search_index_is_healthy():
+            self._rebuild_search_index()
         if entries_exist is None:
             self._insert_setting_if_missing(
                 self.CHUNK_BYTES_SETTING, str(self.chunk_bytes)
@@ -259,6 +260,70 @@ class Catalog:
         except (TypeError, ValueError):
             return None
         return value if value > 0 else None
+
+    def _search_index_is_healthy(self) -> bool:
+        table = self.connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'catalog_search'"
+        ).fetchone()
+        if table is None:
+            return False
+        columns = {
+            row["name"]
+            for row in self.connection.execute("PRAGMA table_info(catalog_search)")
+        }
+        if not {"relative_path", "content", "ngrams"}.issubset(columns):
+            return False
+        triggers = {
+            row["name"]: row["sql"] or ""
+            for row in self.connection.execute(
+                """
+                SELECT name, sql
+                FROM sqlite_master
+                WHERE type = 'trigger' AND tbl_name = 'catalog_chunks'
+                """
+            )
+        }
+        required_triggers = {
+            "catalog_chunks_ai",
+            "catalog_chunks_ad",
+            "catalog_chunks_au",
+        }
+        if not required_triggers.issubset(triggers):
+            return False
+        if any("catalog_search" not in triggers[name] for name in required_triggers):
+            return False
+        try:
+            chunk_count = self.connection.execute(
+                "SELECT count(*) FROM catalog_chunks"
+            ).fetchone()[0]
+            search_count = self.connection.execute(
+                "SELECT count(*) FROM catalog_search"
+            ).fetchone()[0]
+            if chunk_count != search_count:
+                return False
+            self.connection.execute(
+                "INSERT INTO catalog_search(catalog_search) VALUES ('integrity-check')"
+            )
+        except sqlite3.DatabaseError:
+            return False
+        return True
+
+    def _rebuild_search_index(self) -> None:
+        self.connection.executescript(
+            """
+            DROP TRIGGER IF EXISTS catalog_chunks_ai;
+            DROP TRIGGER IF EXISTS catalog_chunks_ad;
+            DROP TRIGGER IF EXISTS catalog_chunks_au;
+            DROP TABLE IF EXISTS catalog_search;
+            """
+        )
+        self._create_search_index()
+        self.connection.execute(
+            """
+            INSERT INTO catalog_search(rowid, relative_path, content, ngrams)
+            SELECT id, relative_path, content, ngrams FROM catalog_chunks
+            """
+        )
 
     def _create_search_index(self) -> None:
         try:
@@ -340,15 +405,6 @@ class Catalog:
                     for row in missing
                 ),
             )
-        # Rebuild the FTS5 index so the ngrams column becomes searchable.
-        self.connection.executescript(
-            """
-            DROP TRIGGER IF EXISTS catalog_chunks_ai;
-            DROP TRIGGER IF EXISTS catalog_chunks_ad;
-            DROP TRIGGER IF EXISTS catalog_chunks_au;
-            DROP TABLE IF EXISTS catalog_search;
-            """
-        )
         backfill = []
         for row in self.connection.execute(
             "SELECT id, chunk_index, relative_path, content FROM catalog_chunks"
@@ -366,13 +422,8 @@ class Catalog:
             "UPDATE catalog_chunks SET ngrams = ? WHERE id = ?",
             backfill,
         )
-        self._create_search_index()
-        self.connection.execute(
-            """
-            INSERT INTO catalog_search(rowid, relative_path, content, ngrams)
-            SELECT id, relative_path, content, ngrams FROM catalog_chunks
-            """
-        )
+        # Rebuild the FTS5 index so the ngrams column becomes searchable.
+        self._rebuild_search_index()
 
     @staticmethod
     def _record_from_row(row: sqlite3.Row, content: str = "") -> CatalogRecord:

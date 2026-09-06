@@ -6,6 +6,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from save_your_memory.locking import IndexLock
+from save_your_memory.paths import stable_wiki_path
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -212,6 +215,54 @@ class CliTests(unittest.TestCase):
             payload = json.loads(completed.stdout)
             self.assertEqual(payload["root"], str(root.resolve()))
             self.assertEqual(payload["home"], str(home.resolve()))
+
+    def test_index_recovers_a_source_page_after_an_interrupted_run(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            source = root / "note.txt"
+            source.write_text("original evidence", encoding="utf-8")
+            env_file = base / ".env"
+            env_file.write_text(
+                f'SAVE_YOUR_MEMORY_ROOT="{root}"\n'
+                f'SAVE_YOUR_MEMORY_HOME="{home}"\n',
+                encoding="utf-8",
+            )
+
+            indexed = self.run_cli("--env-file", str(env_file), "index", "--json")
+            self.assertEqual(indexed.returncode, 0, indexed.stderr)
+            page = home / stable_wiki_path("note.txt")
+            page.write_text("interrupted partial page", encoding="utf-8")
+            (home / ".index-in-progress").write_text("interrupted", encoding="utf-8")
+
+            recovered = self.run_cli("--env-file", str(env_file), "index", "--json")
+
+            self.assertEqual(recovered.returncode, 0, recovered.stderr)
+            self.assertIn("original evidence", page.read_text(encoding="utf-8"))
+            self.assertFalse((home / ".index-in-progress").exists())
+
+    def test_index_rejects_a_second_writer_while_lock_is_held(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            env_file = base / ".env"
+            env_file.write_text(
+                f'SAVE_YOUR_MEMORY_ROOT="{root}"\n'
+                f'SAVE_YOUR_MEMORY_HOME="{home}"\n',
+                encoding="utf-8",
+            )
+
+            with IndexLock(home / ".index.lock"):
+                completed = self.run_cli(
+                    "--env-file", str(env_file), "index", "--json"
+                )
+
+            self.assertEqual(completed.returncode, 2)
+            self.assertIn("already running", completed.stderr.casefold())
 
 
 if __name__ == "__main__":

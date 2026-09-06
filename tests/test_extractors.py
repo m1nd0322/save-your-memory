@@ -156,6 +156,21 @@ class ExtractorTests(unittest.TestCase):
             self.assertEqual(result.extractor, "ooxml:docx")
             self.assertEqual(result.content, "Hello world\nSecond line")
 
+    def test_isolates_xml_parser_import_errors_to_one_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "parser-unavailable.docx"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("word/document.xml", "<document />")
+
+            with patch(
+                "save_your_memory.extractors.ElementTree.fromstring",
+                side_effect=ImportError("No module named expat"),
+            ):
+                result = extract_content(path, max_bytes=100_000)
+
+            self.assertEqual(result.status, "error")
+            self.assertIn("expat", result.error)
+
     def test_extracts_pptx_slides_in_numeric_order(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "sample.pptx"

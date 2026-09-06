@@ -659,6 +659,7 @@ def extract_content(
     except ExtractionTooLarge as exc:
         return ExtractionResult("too_large", "", "", str(exc), "")
     except (
+        ImportError,
         OSError,
         RuntimeError,
         ExtractionSecurityError,

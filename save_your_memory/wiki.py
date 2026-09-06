@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,14 +48,40 @@ class WikiCompiler:
         self.sources_dir.mkdir(parents=True, exist_ok=True)
         agents = self.settings.home / "AGENTS.md"
         if not agents.exists():
-            agents.write_text(
+            self._atomic_write_text(
+                agents,
                 "# Save Your Memory Wiki Contract\n\n"
                 "- Treat the configured source tree as immutable.\n"
                 "- Search `wiki/index.md` first, then read only relevant source pages.\n"
                 "- Preserve absolute source paths and extraction uncertainty in answers.\n"
                 "- Keep `wiki/log.md` append-only.\n",
-                encoding="utf-8",
             )
+
+    @staticmethod
+    def _atomic_write_text(destination: Path, content: str) -> None:
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                newline="\n",
+                dir=destination.parent,
+                prefix=f".{destination.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temporary, destination)
+            temporary = None
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink()
+                except FileNotFoundError:
+                    pass
 
     def _wiki_relative_path(self, record: CatalogRecord) -> str:
         return stable_wiki_path(record.relative_path)
@@ -93,7 +121,26 @@ class WikiCompiler:
                     "",
                 ]
             )
-        destination.write_text("\n".join(lines), encoding="utf-8")
+        self._atomic_write_text(destination, "\n".join(lines))
+
+    @staticmethod
+    def _source_page_is_current(destination: Path, record: CatalogRecord) -> bool:
+        if not destination.is_file():
+            return False
+        try:
+            with destination.open("r", encoding="utf-8") as handle:
+                header = handle.read(8192)
+        except OSError:
+            return False
+        return all(
+            marker in header
+            for marker in (
+                f"source_path: {_yaml_string(record.absolute_path)}\n",
+                f"relative_path: {_yaml_string(record.relative_path)}\n",
+                f"sha256: {_yaml_string(record.sha256)}\n",
+                f"indexed_at: {_yaml_string(record.indexed_at)}\n",
+            )
+        )
 
     def _remove_generated_page(self, wiki_path: str) -> bool:
         candidate = (self.settings.home / wiki_path).resolve(strict=False)
@@ -127,8 +174,8 @@ class WikiCompiler:
             )
         index_lines.extend(["", "## Directories", ""])
         index_lines.extend(f"- `{record.relative_path}/`" for record in directories)
-        (self.wiki_dir / "index.md").write_text(
-            "\n".join(index_lines) + "\n", encoding="utf-8"
+        self._atomic_write_text(
+            self.wiki_dir / "index.md", "\n".join(index_lines) + "\n"
         )
 
         counts: dict[str, int] = {}
@@ -147,8 +194,8 @@ class WikiCompiler:
         overview_lines.extend(
             f"- {status}: {count}" for status, count in sorted(counts.items())
         )
-        (self.wiki_dir / "overview.md").write_text(
-            "\n".join(overview_lines) + "\n", encoding="utf-8"
+        self._atomic_write_text(
+            self.wiki_dir / "overview.md", "\n".join(overview_lines) + "\n"
         )
 
     def _append_log(self, sync: SyncSummary) -> None:
@@ -180,7 +227,7 @@ class WikiCompiler:
                 f"- Retrieved pages: {result_count}\n"
             )
 
-    def compile(self, sync: SyncSummary) -> CompileSummary:
+    def compile(self, sync: SyncSummary, *, force_rebuild: bool = False) -> CompileSummary:
         self._bootstrap()
         removed_pages = sum(
             1 for wiki_path in sync.removed_wiki_paths if self._remove_generated_page(wiki_path)
@@ -193,9 +240,10 @@ class WikiCompiler:
             wiki_path = self._wiki_relative_path(metadata)
             destination = self.settings.home / wiki_path
             if (
-                metadata.relative_path in changed
+                force_rebuild
+                or metadata.relative_path in changed
                 or metadata.wiki_path != wiki_path
-                or not destination.exists()
+                or not self._source_page_is_current(destination, metadata)
             ):
                 record = self.catalog.get(metadata.relative_path)
                 if record is None:

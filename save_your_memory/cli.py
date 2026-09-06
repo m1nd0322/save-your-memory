@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Sequence
 
 from .config import ConfigurationError, Settings
+from .locking import IndexLock
 from .scanner import scan_tree
 from .store import Catalog, CatalogError, SyncSummary
 from .wiki import WikiCompiler
@@ -93,8 +94,19 @@ def _sync_payload(sync: SyncSummary) -> dict[str, object]:
 
 
 def _run_index(settings: Settings, as_json: bool, retry_unreadable: bool) -> int:
+    with IndexLock(settings.home / ".index.lock"):
+        return _run_index_locked(settings, as_json, retry_unreadable)
+
+
+def _run_index_locked(settings: Settings, as_json: bool, retry_unreadable: bool) -> int:
+    settings.home.mkdir(parents=True, exist_ok=True)
+    recovery_marker = settings.home / ".index-in-progress"
+    recover_previous_run = recovery_marker.exists()
+    recovery_marker.write_text("index in progress\n", encoding="ascii")
     scan = scan_tree(settings)
-    with Catalog(settings.home / "index.sqlite3", chunk_bytes=settings.chunk_bytes) as catalog:
+    with Catalog(
+        settings.home / "index.sqlite3", chunk_bytes=settings.chunk_bytes
+    ) as catalog:
         retry_statuses = (
             frozenset({"unsupported", "error"})
             if retry_unreadable
@@ -105,7 +117,10 @@ def _run_index(settings: Settings, as_json: bool, retry_unreadable: bool) -> int
             settings.max_file_bytes,
             retry_statuses=retry_statuses,
         )
-        compiled = WikiCompiler(settings, catalog).compile(sync)
+        compiled = WikiCompiler(settings, catalog).compile(
+            sync, force_rebuild=recover_previous_run
+        )
+    recovery_marker.unlink(missing_ok=True)
     payload: dict[str, object] = {
         "command": "index",
         "root": str(settings.root),
@@ -120,6 +135,13 @@ def _run_index(settings: Settings, as_json: bool, retry_unreadable: bool) -> int
 
 
 def _run_query(settings: Settings, question: str, limit: int, as_json: bool) -> int:
+    with IndexLock(settings.home / ".index.lock"):
+        return _run_query_locked(settings, question, limit, as_json)
+
+
+def _run_query_locked(
+    settings: Settings, question: str, limit: int, as_json: bool
+) -> int:
     if limit <= 0:
         raise ConfigurationError("--limit must be greater than zero")
     with Catalog(settings.home / "index.sqlite3", chunk_bytes=settings.chunk_bytes) as catalog:
