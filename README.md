@@ -60,6 +60,7 @@ SAVE_YOUR_MEMORY_HOME              생성 데이터
 - 파일과 인덱싱 설정에 변경이 없으면 내용을 다시 추출하지 않습니다.
 - 동시에 실행된 `index` 작업은 생성 인덱스와 위키의 경쟁 갱신을 막도록 단일 writer lock을 사용합니다.
 - 인덱싱이 중단되면 다음 `index` 실행에서 생성 위키를 자동으로 복구합니다.
+- 생성 경로가 파일·symlink·reparse point이거나 쓸 수 없으면 인덱싱 전에 설정 오류로 거부합니다.
 - `venv`, `site-packages`, `build`, `dist`, CSV 같은 캐시/배포성 파일은 기본 제외됩니다.
 - 본문을 읽을 수 없는 파일도 상대 경로 전용 청크를 만들어 파일명으로 검색할 수 있습니다.
 - 삭제된 원본은 플러그인이 관리하는 카탈로그와 위키 페이지만 정리합니다.
@@ -102,6 +103,7 @@ SAVE_YOUR_MEMORY_HOME              생성 데이터
 - 검색어가 청크 경계 양쪽에 나뉘면 파일 단위 교집합 검색으로 보완합니다.
 - 변경되지 않고 인덱싱 설정도 같은 파일은 청크를 다시 읽거나 Markdown 페이지를 다시 생성하지 않습니다.
 - 스캔 오류가 발생한 실행에서는 기존 카탈로그 레코드를 삭제하지 않아 부분 스캔으로 인한 오삭제를 막습니다.
+- `index`, `status`, `wiki/overview.md`는 `extracted`, `too_large`, `unsupported`, `error` 상태를 동일한 현재 파일 집계로 보여줍니다. `extraction_errors`는 `error` 상태만 의미합니다.
 
 `SAVE_YOUR_MEMORY_CHUNK_BYTES`는 목표 크기입니다. 하나의 검색 토큰이 목표보다 길면 검색 가능성을 보존하기 위해 해당 토큰을 자르지 않습니다.
 
@@ -310,6 +312,7 @@ python -m compileall save_your_memory scripts tests
 - external-content FTS5 트리거 일관성과 본문 중복 방지
 - UTF-8 청크 경계, 장문 토큰, 파일 단위 검색 병합
 - 대규모 catalog 스트리밍
+- 대규모 파일·다수 파일 증분 인덱싱, FTS 복구, 중단 후 재실행과 writer lock contention
 - Markdown provenance와 lint
 - Codex 및 VS Code Copilot plugin manifest
 

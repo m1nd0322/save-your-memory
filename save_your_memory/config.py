@@ -127,6 +127,56 @@ def _is_reparse_point(file_stat: os.stat_result) -> bool:
     return bool(reparse_flag and attributes & reparse_flag)
 
 
+def _validate_output_home(candidate: Path) -> Path:
+    nearest_existing_directory: Path | None = None
+    probe = candidate
+    while True:
+        try:
+            file_stat = probe.lstat()
+        except FileNotFoundError:
+            file_stat = None
+        except OSError as exc:
+            raise ConfigurationError(
+                f"Unable to inspect output home: {candidate}: {exc}"
+            ) from exc
+
+        if file_stat is not None:
+            if stat.S_ISLNK(file_stat.st_mode) or _is_reparse_point(file_stat):
+                raise ConfigurationError(
+                    "Output home must not be a symlink or reparse point: "
+                    f"{probe}"
+                )
+            if not stat.S_ISDIR(file_stat.st_mode):
+                if probe == candidate:
+                    raise ConfigurationError(
+                        f"Output home must be a directory: {candidate}"
+                    )
+                raise ConfigurationError(
+                    f"Output home parent must be a directory: {probe}"
+                )
+            if nearest_existing_directory is None:
+                nearest_existing_directory = probe
+            break
+
+        parent = probe.parent
+        if parent == probe:
+            break
+        probe = parent
+
+    if nearest_existing_directory is None:
+        raise ConfigurationError(f"Unable to inspect output home: {candidate}")
+    if not os.access(nearest_existing_directory, os.W_OK | os.X_OK):
+        raise ConfigurationError(
+            f"Output home is not writable: {candidate}"
+        )
+    try:
+        return candidate.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise ConfigurationError(
+            f"Unable to resolve output home: {candidate}: {exc}"
+        ) from exc
+
+
 @dataclass(frozen=True)
 class Settings:
     root: Path
@@ -179,11 +229,12 @@ class Settings:
 
         home_value = values.get("SAVE_YOUR_MEMORY_HOME", "").strip()
         if home_value:
-            home = _resolve_path(home_value, base)
+            home_candidate = _candidate_path(home_value, base)
         else:
             local_app_data = values.get("LOCALAPPDATA", "").strip()
             home_base = Path(local_app_data) if local_app_data else Path.home() / ".local" / "share"
-            home = (home_base / "save-your-memory").resolve(strict=False)
+            home_candidate = home_base / "save-your-memory"
+        home = _validate_output_home(home_candidate)
         if home == root:
             raise ConfigurationError(
                 "SAVE_YOUR_MEMORY_HOME must differ from SAVE_YOUR_MEMORY_ROOT"

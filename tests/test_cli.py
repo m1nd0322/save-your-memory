@@ -82,6 +82,58 @@ class CliTests(unittest.TestCase):
             self.assertEqual(json.loads(linted.stdout), {"command": "lint", "issues": [], "ok": True})
             self.assertIn("Query", (home / "wiki/log.md").read_text(encoding="utf-8"))
 
+    def test_index_status_and_overview_share_current_extraction_status_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            (root / "readable.txt").write_text("ok", encoding="utf-8")
+            (root / "too-large.txt").write_text("0123456789", encoding="utf-8")
+            (root / "unknown.bin").write_bytes(b"\x00\x01\x02")
+            (root / "broken.docx").write_bytes(b"bad")
+            env_file = base / ".env"
+            env_file.write_text(
+                f'SAVE_YOUR_MEMORY_ROOT="{root}"\n'
+                f'SAVE_YOUR_MEMORY_HOME="{home}"\n'
+                "SAVE_YOUR_MEMORY_MAX_FILE_BYTES=4\n",
+                encoding="utf-8",
+            )
+            expected_status = {
+                "error": 1,
+                "extracted": 1,
+                "too_large": 1,
+                "unsupported": 1,
+            }
+
+            indexed = self.run_cli("--env-file", str(env_file), "index", "--json")
+            self.assertEqual(indexed.returncode, 0, indexed.stderr)
+            index_payload = json.loads(indexed.stdout)
+            self.assertEqual(index_payload["sync"]["extraction_errors"], 1)
+            self.assertEqual(
+                index_payload["sync"].get("extraction_status"), expected_status
+            )
+
+            status = self.run_cli("--env-file", str(env_file), "status", "--json")
+            self.assertEqual(status.returncode, 0, status.stderr)
+            status_payload = json.loads(status.stdout)
+            self.assertEqual(status_payload["extraction_status"], expected_status)
+
+            overview = (home / "wiki/overview.md").read_text(encoding="utf-8")
+            for extraction_status, count in expected_status.items():
+                self.assertIn(f"- {extraction_status}: {count}", overview)
+            self.assertIn("Extraction errors (`error` only): 1", overview)
+
+            unchanged = self.run_cli(
+                "--env-file", str(env_file), "index", "--json"
+            )
+            self.assertEqual(unchanged.returncode, 0, unchanged.stderr)
+            unchanged_payload = json.loads(unchanged.stdout)
+            self.assertEqual(unchanged_payload["sync"]["extraction_errors"], 0)
+            self.assertEqual(
+                unchanged_payload["sync"]["extraction_status"], expected_status
+            )
+
     def test_missing_configuration_returns_actionable_error(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             missing_env = Path(temp) / "missing.env"

@@ -11,7 +11,7 @@ from typing import Iterable
 
 from .config import Settings
 from .paths import stable_wiki_path
-from .store import Catalog, CatalogRecord, SyncSummary
+from .store import Catalog, CatalogRecord, SyncSummary, count_extraction_statuses
 
 
 @dataclass(frozen=True)
@@ -178,15 +178,17 @@ class WikiCompiler:
             self.wiki_dir / "index.md", "\n".join(index_lines) + "\n"
         )
 
-        counts: dict[str, int] = {}
-        for record in files:
-            counts[record.status] = counts.get(record.status, 0) + 1
+        counts = count_extraction_statuses(files)
         overview_lines = [
             "# Wiki Overview",
             "",
             f"- Source root: `{self.settings.root}`",
             f"- Indexed files: {len(files)}",
             f"- Indexed directories: {len(directories)}",
+            f"- Extraction errors (`error` only): {counts.get('error', 0)}",
+            "",
+            "Extraction errors count only files with status `error`; "
+            "`too_large` and `unsupported` are non-error statuses.",
             "",
             "## Extraction status",
             "",

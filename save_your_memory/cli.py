@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import sys
-from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
@@ -12,7 +11,7 @@ from typing import Sequence
 from .config import ConfigurationError, Settings
 from .locking import IndexLock
 from .scanner import scan_tree
-from .store import Catalog, CatalogError, SyncSummary
+from .store import Catalog, CatalogError, SyncSummary, count_extraction_statuses
 from .wiki import WikiCompiler
 
 
@@ -170,16 +169,15 @@ def _run_query_locked(
 
 def _run_status(settings: Settings, as_json: bool) -> int:
     with Catalog(settings.home / "index.sqlite3", chunk_bytes=settings.chunk_bytes) as catalog:
-        records = catalog.iter_records(include_content=False)
+        records = tuple(catalog.iter_records(include_content=False))
         file_count = 0
         directory_count = 0
-        extraction_status: Counter[str] = Counter()
         for record in records:
             if record.kind == "file":
                 file_count += 1
-                extraction_status[record.status] += 1
             elif record.kind == "directory":
                 directory_count += 1
+        extraction_status = count_extraction_statuses(records)
         search_backend = catalog.search_backend
     payload: dict[str, object] = {
         "command": "status",

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import re
 import sqlite3
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from itertools import combinations
 from pathlib import Path
@@ -41,6 +42,7 @@ class SyncSummary:
     scan_errors: tuple[str, ...]
     changed_paths: tuple[str, ...]
     removed_wiki_paths: tuple[str, ...]
+    extraction_status: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,15 @@ class SearchHit:
     status: str
     excerpt: str
     score: float
+
+
+def count_extraction_statuses(records: Iterable[CatalogRecord]) -> dict[str, int]:
+    """Count extraction statuses for the currently indexed files."""
+    counts: Counter[str] = Counter()
+    for record in records:
+        if record.kind == "file":
+            counts[record.status] += 1
+    return dict(counts)
 
 
 class CatalogError(RuntimeError):
@@ -302,7 +313,8 @@ class Catalog:
             if chunk_count != search_count:
                 return False
             self.connection.execute(
-                "INSERT INTO catalog_search(catalog_search) VALUES ('integrity-check')"
+                "INSERT INTO catalog_search(catalog_search, rank) "
+                "VALUES ('integrity-check', 1)"
             )
         except sqlite3.DatabaseError:
             return False
@@ -732,6 +744,9 @@ class Catalog:
             changed_paths=tuple(changed_paths),
             removed_wiki_paths=tuple(
                 record.wiki_path for record in removed_records if record.wiki_path
+            ),
+            extraction_status=count_extraction_statuses(
+                self.iter_records(include_content=False)
             ),
         )
 

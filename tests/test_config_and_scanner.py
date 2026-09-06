@@ -128,6 +128,94 @@ class SettingsTests(unittest.TestCase):
                     env_file=None,
                 )
 
+    def test_output_home_existing_file_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home_file = base / "home-file"
+            root.mkdir()
+            home_file.write_text("not a directory", encoding="utf-8")
+
+            with self.assertRaisesRegex(ConfigurationError, "home.*directory"):
+                Settings.load(
+                    env={
+                        "SAVE_YOUR_MEMORY_ROOT": str(root),
+                        "SAVE_YOUR_MEMORY_HOME": str(home_file),
+                    },
+                    env_file=None,
+                )
+
+    def test_output_home_symlink_is_rejected_before_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home_target = base / "actual-home"
+            home_link = base / "home-link"
+            root.mkdir()
+            home_target.mkdir()
+            try:
+                os.symlink(home_target, home_link, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks unavailable: {exc}")
+
+            with self.assertRaisesRegex(ConfigurationError, "symlink|reparse"):
+                Settings.load(
+                    env={
+                        "SAVE_YOUR_MEMORY_ROOT": str(root),
+                        "SAVE_YOUR_MEMORY_HOME": str(home_link),
+                    },
+                    env_file=None,
+                )
+
+    def test_output_home_unwritable_directory_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "home"
+            root.mkdir()
+            home.mkdir()
+            original_mode = home.stat().st_mode
+            try:
+                home.chmod(0o555)
+                if os.access(home, os.W_OK):
+                    self.skipTest("directory write permissions are not enforced")
+
+                with self.assertRaisesRegex(ConfigurationError, "writable|write"):
+                    Settings.load(
+                        env={
+                            "SAVE_YOUR_MEMORY_ROOT": str(root),
+                            "SAVE_YOUR_MEMORY_HOME": str(home),
+                        },
+                        env_file=None,
+                    )
+            finally:
+                home.chmod(original_mode)
+
+    def test_missing_output_home_requires_a_writable_parent(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            parent = base / "output"
+            home = parent / "nested"
+            root.mkdir()
+            parent.mkdir()
+            original_mode = parent.stat().st_mode
+            try:
+                parent.chmod(0o555)
+                if os.access(parent, os.W_OK):
+                    self.skipTest("directory write permissions are not enforced")
+
+                with self.assertRaisesRegex(ConfigurationError, "writable|write"):
+                    Settings.load(
+                        env={
+                            "SAVE_YOUR_MEMORY_ROOT": str(root),
+                            "SAVE_YOUR_MEMORY_HOME": str(home),
+                        },
+                        env_file=None,
+                    )
+            finally:
+                parent.chmod(original_mode)
+
 
 class ScannerTests(unittest.TestCase):
     def test_scans_nested_directories_and_files_but_excludes_generated_trees(self) -> None:
