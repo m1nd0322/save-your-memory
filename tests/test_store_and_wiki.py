@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from save_your_memory.config import Settings
 from save_your_memory.extractors import ExtractionResult
-from save_your_memory.scanner import scan_tree
+from save_your_memory.scanner import ScanResult, scan_tree
 from save_your_memory.store import Catalog, CatalogError, cjk_ngrams
 from save_your_memory.wiki import WikiCompiler
 
@@ -30,7 +30,7 @@ class CjkNgramTests(unittest.TestCase):
         self.assertEqual(cjk_ngrams(""), "")
 
 
-class SchemaVersion4Tests(unittest.TestCase):
+class SchemaVersion5Tests(unittest.TestCase):
     def test_fresh_schema_carries_ngram_columns_without_shadow_table(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             database = Path(temp) / "index.sqlite3"
@@ -203,7 +203,7 @@ class SchemaMigrationTests(unittest.TestCase):
             )
             self.assertNotIn("catalog_search_content", tables)
 
-    def test_v2_catalog_chains_into_v4_and_backfills_korean_path_ngrams(self) -> None:
+    def test_v2_catalog_chains_into_v5_and_backfills_korean_path_ngrams(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             database = Path(temp) / "index.sqlite3"
             with Catalog(database) as legacy:
@@ -234,6 +234,53 @@ class SchemaMigrationTests(unittest.TestCase):
 
             self.assertEqual(version, Catalog.SCHEMA_VERSION)
             self.assertEqual([hit.relative_path for hit in hits], ["폴더/온도센서점검.ppt"])
+
+    def test_v4_catalog_upgrade_rebuilds_chunks_when_settings_are_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            source = root / "note.txt"
+            source.write_text("alpha " * 20, encoding="utf-8")
+            settings = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                },
+                env_file=None,
+            )
+            database = home / "index.sqlite3"
+            with Catalog(database, chunk_bytes=128) as catalog:
+                catalog.sync(scan_tree(settings), settings.max_file_bytes)
+
+            connection = sqlite3.connect(database)
+            try:
+                connection.execute("DROP TABLE IF EXISTS catalog_metadata")
+                connection.execute("PRAGMA user_version = 4")
+                connection.commit()
+            finally:
+                connection.close()
+
+            with Catalog(database, chunk_bytes=16) as catalog:
+                sync = catalog.sync(scan_tree(settings), settings.max_file_bytes)
+                rows = catalog.connection.execute(
+                    "SELECT content FROM catalog_chunks ORDER BY chunk_index"
+                ).fetchall()
+                setting = catalog.connection.execute(
+                    "SELECT value FROM catalog_metadata WHERE key = 'chunk_bytes'"
+                ).fetchone()
+                version = catalog.connection.execute(
+                    "PRAGMA user_version"
+                ).fetchone()[0]
+
+            self.assertEqual(version, Catalog.SCHEMA_VERSION)
+            self.assertEqual(sync.updated, 1)
+            self.assertEqual(setting["value"], "16")
+            self.assertEqual("".join(row["content"] for row in rows), source.read_text())
+            self.assertTrue(
+                all(len(row["content"].encode("utf-8")) <= 16 for row in rows)
+            )
 
 
 class KoreanQueryExpansionTests(unittest.TestCase):
@@ -427,6 +474,145 @@ class RankingOrderTests(unittest.TestCase):
 
 
 class CatalogAndWikiTests(unittest.TestCase):
+    def test_scan_errors_preserve_existing_catalog_entries(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            source = root / "note.txt"
+            source.write_text("preserve this evidence", encoding="utf-8")
+            settings = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                },
+                env_file=None,
+            )
+
+            with Catalog(home / "index.sqlite3") as catalog:
+                catalog.sync(scan_tree(settings), settings.max_file_bytes)
+                failed_scan = ScanResult(
+                    entries=(), errors=(f"{root}: Permission denied",)
+                )
+
+                sync = catalog.sync(failed_scan, settings.max_file_bytes)
+
+                self.assertEqual(sync.removed, 0)
+                self.assertIsNotNone(catalog.get("note.txt"))
+
+    def test_lower_max_file_limit_reclassifies_unchanged_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            (root / "note.txt").write_text("12345", encoding="utf-8")
+            settings_large = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                    "SAVE_YOUR_MEMORY_MAX_FILE_BYTES": "10",
+                },
+                env_file=None,
+            )
+            settings_small = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                    "SAVE_YOUR_MEMORY_MAX_FILE_BYTES": "4",
+                },
+                env_file=None,
+            )
+
+            with Catalog(home / "index.sqlite3") as catalog:
+                catalog.sync(scan_tree(settings_large), settings_large.max_file_bytes)
+                sync = catalog.sync(
+                    scan_tree(settings_small), settings_small.max_file_bytes
+                )
+                record = catalog.get("note.txt")
+
+            self.assertEqual(sync.updated, 1)
+            self.assertEqual(record.status, "too_large")
+
+    def test_raise_max_file_limit_reextracts_unchanged_too_large_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            (root / "note.txt").write_text("12345", encoding="utf-8")
+            settings_small = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                    "SAVE_YOUR_MEMORY_MAX_FILE_BYTES": "4",
+                },
+                env_file=None,
+            )
+            settings_large = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                    "SAVE_YOUR_MEMORY_MAX_FILE_BYTES": "10",
+                },
+                env_file=None,
+            )
+
+            with Catalog(home / "index.sqlite3") as catalog:
+                catalog.sync(scan_tree(settings_small), settings_small.max_file_bytes)
+                sync = catalog.sync(
+                    scan_tree(settings_large), settings_large.max_file_bytes
+                )
+                record = catalog.get("note.txt")
+
+            self.assertEqual(sync.updated, 1)
+            self.assertEqual(record.status, "extracted")
+            self.assertEqual(record.content, "12345")
+
+    def test_chunk_size_change_rechunks_unchanged_extracted_file(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            source = root / "note.txt"
+            source.write_text("alpha " * 20, encoding="utf-8")
+            settings_large = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                    "SAVE_YOUR_MEMORY_CHUNK_BYTES": "128",
+                },
+                env_file=None,
+            )
+            settings_small = Settings.load(
+                env={
+                    "SAVE_YOUR_MEMORY_ROOT": str(root),
+                    "SAVE_YOUR_MEMORY_HOME": str(home),
+                    "SAVE_YOUR_MEMORY_CHUNK_BYTES": "16",
+                },
+                env_file=None,
+            )
+
+            database = home / "index.sqlite3"
+            with Catalog(database, chunk_bytes=settings_large.chunk_bytes) as catalog:
+                catalog.sync(scan_tree(settings_large), settings_large.max_file_bytes)
+            with Catalog(database, chunk_bytes=settings_small.chunk_bytes) as catalog:
+                sync = catalog.sync(
+                    scan_tree(settings_small), settings_small.max_file_bytes
+                )
+                rows = catalog.connection.execute(
+                    "SELECT content FROM catalog_chunks ORDER BY chunk_index"
+                ).fetchall()
+
+            self.assertEqual(sync.updated, 1)
+            self.assertGreater(len(rows), 1)
+            self.assertEqual("".join(row["content"] for row in rows), source.read_text())
+            self.assertTrue(
+                all(len(row["content"].encode("utf-8")) <= 16 for row in rows)
+            )
+
     def test_ingest_compiles_source_pages_and_searches_with_provenance(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

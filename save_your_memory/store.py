@@ -81,8 +81,10 @@ def _cjk_query_bigrams(token: str) -> tuple[str, ...]:
 
 
 class Catalog:
-    SCHEMA_VERSION = 4
-    UPGRADABLE_SCHEMA_VERSIONS = frozenset({2, 3})
+    SCHEMA_VERSION = 5
+    UPGRADABLE_SCHEMA_VERSIONS = frozenset({2, 3, 4})
+    CHUNK_BYTES_SETTING = "chunk_bytes"
+    MAX_FILE_BYTES_SETTING = "max_file_bytes"
     BM25_COLUMN_WEIGHTS = "8.0, 4.0, 2.0"
     DEMOTED_STATUSES = ("unsupported", "error")
     QUERY_STOPWORDS = frozenset(
@@ -138,6 +140,12 @@ class Catalog:
         self.search_backend = "fts5"
         try:
             self._initialize()
+            self._stored_chunk_bytes = self._read_positive_setting(
+                self.CHUNK_BYTES_SETTING
+            )
+            self._stored_max_file_bytes = self._read_positive_setting(
+                self.MAX_FILE_BYTES_SETTING
+            )
         except Exception:
             self.connection.close()
             raise
@@ -187,6 +195,11 @@ class Catalog:
                 indexed_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS catalog_metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS catalog_chunks (
                 id INTEGER PRIMARY KEY,
                 entry_id INTEGER NOT NULL REFERENCES catalog_entries(id) ON DELETE CASCADE,
@@ -201,8 +214,51 @@ class Catalog:
         if entries_exist is not None and version != self.SCHEMA_VERSION:
             self._migrate_legacy(version)
         self._create_search_index()
+        if entries_exist is None:
+            self._insert_setting_if_missing(
+                self.CHUNK_BYTES_SETTING, str(self.chunk_bytes)
+            )
+        elif version != self.SCHEMA_VERSION:
+            # Legacy catalogs do not record the limits that produced their rows.
+            # Empty markers make the next successful sync conservatively rebuild
+            # affected entries before recording the current settings.
+            self._write_setting(self.CHUNK_BYTES_SETTING, "")
+            self._write_setting(self.MAX_FILE_BYTES_SETTING, "")
+        else:
+            # A v5 catalog with missing metadata may have been interrupted or
+            # repaired manually; treat the unknown values conservatively.
+            self._insert_setting_if_missing(self.CHUNK_BYTES_SETTING, "")
+            self._insert_setting_if_missing(self.MAX_FILE_BYTES_SETTING, "")
         self.connection.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
         self.connection.commit()
+
+    def _insert_setting_if_missing(self, key: str, value: str) -> None:
+        self.connection.execute(
+            "INSERT OR IGNORE INTO catalog_metadata(key, value) VALUES (?, ?)",
+            (key, value),
+        )
+
+    def _write_setting(self, key: str, value: str) -> None:
+        self.connection.execute(
+            """
+            INSERT INTO catalog_metadata(key, value) VALUES (?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (key, value),
+        )
+
+    def _read_positive_setting(self, key: str) -> int | None:
+        row = self.connection.execute(
+            "SELECT value FROM catalog_metadata WHERE key = ?",
+            (key,),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            value = int(row["value"])
+        except (TypeError, ValueError):
+            return None
+        return value if value > 0 else None
 
     def _create_search_index(self) -> None:
         try:
@@ -472,6 +528,14 @@ class Catalog:
         changed_paths: list[str] = []
         added = updated = unchanged = extraction_errors = 0
         now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        max_file_bytes_changed = (
+            self._stored_max_file_bytes is None
+            or self._stored_max_file_bytes != max_file_bytes
+        )
+        chunk_bytes_changed = (
+            self._stored_chunk_bytes is None
+            or self._stored_chunk_bytes != self.chunk_bytes
+        )
 
         for entry in scan.entries:
             relative_path = entry.relative_path.as_posix()
@@ -484,8 +548,37 @@ class Catalog:
                 and previous.mtime_ns == entry.mtime_ns
             )
             retry_requested = metadata_unchanged and previous.status in retry_statuses
-            if metadata_unchanged and not retry_requested:
+            reextract_for_limit_change = (
+                metadata_unchanged
+                and entry.kind == "file"
+                and max_file_bytes_changed
+            )
+            rechunk_for_setting_change = (
+                metadata_unchanged
+                and entry.kind == "file"
+                and previous.status == "extracted"
+                and chunk_bytes_changed
+                and not reextract_for_limit_change
+                and not retry_requested
+            )
+            if metadata_unchanged and not (
+                retry_requested
+                or reextract_for_limit_change
+                or rechunk_for_setting_change
+            ):
                 unchanged += 1
+                continue
+
+            if rechunk_for_setting_change:
+                content = self._content_for_entry(previous.id)
+                self._delete_chunks(previous.id)
+                self._write_chunks(previous.id, relative_path, content)
+                self.connection.execute(
+                    "UPDATE catalog_entries SET indexed_at = ? WHERE id = ?",
+                    (now, previous.id),
+                )
+                changed_paths.append(relative_path)
+                updated += 1
                 continue
 
             if entry.kind == "file":
@@ -559,14 +652,24 @@ class Catalog:
             else:
                 updated += 1
 
-        removed_records = [record for path, record in existing.items() if path not in seen]
+        removed_records = (
+            []
+            if scan.errors
+            else [record for path, record in existing.items() if path not in seen]
+        )
         for record in removed_records:
             self._delete_chunks(record.id)
             self.connection.execute(
                 "DELETE FROM catalog_entries WHERE relative_path = ?",
                 (record.relative_path,),
             )
+        if not scan.errors:
+            self._write_setting(self.CHUNK_BYTES_SETTING, str(self.chunk_bytes))
+            self._write_setting(self.MAX_FILE_BYTES_SETTING, str(max_file_bytes))
         self.connection.commit()
+        if not scan.errors:
+            self._stored_chunk_bytes = self.chunk_bytes
+            self._stored_max_file_bytes = max_file_bytes
 
         return SyncSummary(
             added=added,

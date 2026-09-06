@@ -42,6 +42,14 @@ def scan_tree(settings: Settings) -> ScanResult:
     }
     root = settings.root
     home = settings.home
+    try:
+        root_stat = root.lstat()
+    except OSError as exc:
+        return ScanResult((), (f"{root}: {exc}",))
+    if stat.S_ISLNK(root_stat.st_mode) or _is_reparse_point(root_stat):
+        return ScanResult(
+            (), (f"{root}: refusing to scan a symlink or reparse point",)
+        )
 
     def visit(directory: Path) -> None:
         try:

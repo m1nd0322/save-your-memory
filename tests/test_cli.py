@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -171,6 +172,46 @@ class CliTests(unittest.TestCase):
 
             self.assertEqual(completed.returncode, 0, completed.stderr)
             self.assertEqual(json.loads(completed.stdout)["command"], "status")
+
+    def test_env_file_environment_variable_selects_file_outside_project_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            root = base / "source"
+            home = base / "memory"
+            root.mkdir()
+            env_file = base / "memory.env"
+            env_file.write_text(
+                f'SAVE_YOUR_MEMORY_ROOT="{root}"\n'
+                f'SAVE_YOUR_MEMORY_HOME="{home}"\n',
+                encoding="utf-8",
+            )
+            environment = os.environ.copy()
+            for key in (
+                "SAVE_YOUR_MEMORY_ROOT",
+                "SAVE_YOUR_MEMORY_HOME",
+                "SAVE_YOUR_MEMORY_ENV_FILE",
+            ):
+                environment.pop(key, None)
+            environment["SAVE_YOUR_MEMORY_ENV_FILE"] = str(env_file)
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    str(PROJECT_ROOT / "scripts/save_your_memory.py"),
+                    "status",
+                    "--json",
+                ],
+                cwd=base,
+                env=environment,
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=30,
+            )
+
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            payload = json.loads(completed.stdout)
+            self.assertEqual(payload["root"], str(root.resolve()))
+            self.assertEqual(payload["home"], str(home.resolve()))
 
 
 if __name__ == "__main__":

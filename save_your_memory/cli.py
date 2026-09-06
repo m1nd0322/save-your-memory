@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter
 from dataclasses import asdict
@@ -22,7 +23,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--env-file",
         type=Path,
-        help="Path to .env (default: .env in the current directory when present)",
+        help=(
+            "Path to .env (default: SAVE_YOUR_MEMORY_ENV_FILE, then .env in "
+            "the current directory or plugin root)"
+        ),
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -50,8 +54,16 @@ def _parser() -> argparse.ArgumentParser:
 def _settings(env_file: Path | None) -> Settings:
     selected = env_file
     if selected is None:
-        default = Path.cwd() / ".env"
-        selected = default if default.is_file() else None
+        configured = os.environ.get("SAVE_YOUR_MEMORY_ENV_FILE", "").strip()
+        if configured:
+            selected = Path(os.path.expandvars(os.path.expanduser(configured)))
+        else:
+            default = Path.cwd() / ".env"
+            if default.is_file():
+                selected = default
+            else:
+                plugin_default = Path(__file__).resolve().parents[1] / ".env"
+                selected = plugin_default if plugin_default.is_file() else None
     return Settings.load(env_file=selected)
 
 

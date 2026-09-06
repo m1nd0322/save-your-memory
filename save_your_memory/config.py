@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -109,11 +110,21 @@ def _parse_dotenv(path: Path | None) -> dict[str, str]:
     return values
 
 
-def _resolve_path(value: str, base: Path) -> Path:
+def _candidate_path(value: str, base: Path) -> Path:
     candidate = Path(os.path.expandvars(os.path.expanduser(value)))
     if not candidate.is_absolute():
         candidate = base / candidate
-    return candidate.resolve(strict=False)
+    return candidate
+
+
+def _resolve_path(value: str, base: Path) -> Path:
+    return _candidate_path(value, base).resolve(strict=False)
+
+
+def _is_reparse_point(file_stat: os.stat_result) -> bool:
+    attributes = getattr(file_stat, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return bool(reparse_flag and attributes & reparse_flag)
 
 
 @dataclass(frozen=True)
@@ -144,7 +155,23 @@ class Settings:
             raise ConfigurationError(
                 "SAVE_YOUR_MEMORY_ROOT is required; set it to the parent directory to index"
             )
-        root = _resolve_path(root_value, base)
+        root_candidate = _candidate_path(root_value, base)
+        try:
+            root_stat = root_candidate.lstat()
+        except FileNotFoundError:
+            root_stat = None
+        except OSError as exc:
+            raise ConfigurationError(
+                f"Unable to inspect source root: {root_candidate}: {exc}"
+            ) from exc
+        if root_stat is not None and (
+            stat.S_ISLNK(root_stat.st_mode) or _is_reparse_point(root_stat)
+        ):
+            raise ConfigurationError(
+                "Source root must not be a symlink or reparse point: "
+                f"{root_candidate}"
+            )
+        root = root_candidate.resolve(strict=False)
         if not root.exists():
             raise ConfigurationError(f"Source root does not exist: {root}")
         if not root.is_dir():

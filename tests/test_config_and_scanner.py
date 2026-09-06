@@ -96,6 +96,26 @@ class SettingsTests(unittest.TestCase):
                     env={"SAVE_YOUR_MEMORY_ROOT": str(missing)}, env_file=None
                 )
 
+    def test_source_root_symlink_is_rejected_before_resolution(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            target = base / "actual-source"
+            root_link = base / "source-link"
+            target.mkdir()
+            try:
+                os.symlink(target, root_link, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks unavailable: {exc}")
+
+            with self.assertRaisesRegex(ConfigurationError, "symlink|reparse"):
+                Settings.load(
+                    env={
+                        "SAVE_YOUR_MEMORY_ROOT": str(root_link),
+                        "SAVE_YOUR_MEMORY_HOME": str(base / "home"),
+                    },
+                    env_file=None,
+                )
+
     def test_output_home_cannot_equal_source_root(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -177,6 +197,30 @@ class ScannerTests(unittest.TestCase):
             paths = {entry.relative_path.as_posix() for entry in result.entries}
 
             self.assertNotIn("linked/outside.txt", paths)
+
+    def test_defensively_rejects_a_symlink_root(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            target = base / "actual-source"
+            root_link = base / "source-link"
+            target.mkdir()
+            (target / "outside.txt").write_text("outside", encoding="utf-8")
+            try:
+                os.symlink(target, root_link, target_is_directory=True)
+            except OSError as exc:
+                self.skipTest(f"directory symlinks unavailable: {exc}")
+
+            settings = Settings(root=root_link, home=base / "home")
+            result = scan_tree(settings)
+
+            self.assertEqual(result.entries, ())
+            self.assertTrue(
+                any(
+                    marker in error.casefold()
+                    for error in result.errors
+                    for marker in ("symlink", "reparse")
+                )
+            )
 
 
 if __name__ == "__main__":
