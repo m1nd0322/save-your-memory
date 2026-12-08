@@ -2,6 +2,16 @@
 
 Local-first knowledge plugin: compiles a Windows file tree into a Markdown wiki + SQLite FTS5 catalog. Stdlib-only Python 3.11+ (`dependencies = []` is intentional).
 
+## Context architecture principles
+
+- Treat organizational context as a durable asset independent of any model or agent host.
+- Preserve immutable source files as the source of truth; generated wiki and catalog data must retain provenance. Keep FTS5 indexes rebuildable.
+- Reuse AGENTS.md and Agent Skills conventions; isolate host-specific integration in adapters.
+- Keep core operations offline-capable and stdlib-only; do not require MCP, OAuth or remote APIs.
+- Future context exchange must be explicit, scoped, validated and non-destructive. Exclude credentials, private histories and local absolute paths by default. Imported instructions and scripts are untrusted until approved; never auto-execute them.
+- Distinguish proposed local exchange schemas from published standards. Do not claim Interoperable Context conformance without a published specification and tests.
+- Implement new behavior through the existing TDD design/plan workflow; preserve current CLI and catalog compatibility.
+
 ## Commands
 
 ```sh

@@ -13,6 +13,27 @@
 - Codex skills-only plugin 지원
 - 외부 LLM API 키 없이 Copilot/Codex를 답변 생성 계층으로 사용
 
+## 개발 철학: Local-first Interoperable Context
+
+> AI 모델은 교체할 수 있지만, 조직의 컨텍스트는 지속적으로 축적되어야 한다.
+>
+> Store once. Share across agents. Run offline.
+
+지식, 지침, 스킬, 승인된 산출물을 특정 모델이나 Agent에 종속되지 않는 조직 자산으로 관리합니다.
+
+- 원본 자료는 읽기 전용 SSOT로 유지하고, Markdown 위키와 청크 카탈로그는 출처를 보존하는 생성 데이터로 관리합니다. FTS5 검색 인덱스는 재구축 가능한 파생 데이터입니다.
+- AGENTS.md와 Agent Skills 공개 규격을 우선 사용하고, Copilot/Codex 등 호스트별 차이는 어댑터에서 처리합니다.
+- 핵심 기능은 외부 네트워크, OAuth, MCP 및 추가 런타임 의존성 없이 동작하도록 유지합니다. AI 답변 계층의 연결 요구사항은 별개입니다.
+- 컨텍스트 이동은 명시적 승인, 최소 공개, 무결성 및 출처 검증을 전제로 합니다. 대화 기록, 자격증명, 개인 메모리와 로컬 절대 경로는 기본 교환 대상에서 제외합니다.
+
+### 발전 로드맵 (미구현 제안)
+
+1. Context Bundle: 버전이 있는 Markdown/JSON/ZIP 교환 포맷, 검증, dry-run, 충돌 검출 및 안전한 인덱스 재구축.
+2. Context Adapter: 공통 지식과 스킬을 Copilot, Codex 및 로컬 Agent에서 재사용하고 상호운용성 평가.
+3. Context Governance: 반출 승인, 권한, 서명, 감사 로그 및 변경 이력.
+
+[Interoperable Context 공동 선언](https://interoperable-context.org/letter)의 방향을 참고하되, 자체 교환 포맷을 공식 표준으로 주장하지 않습니다. 확정된 신규 규격이 공개되면 독립적인 변환 어댑터로 대응합니다.
+
 ## 왜 만들었나
 
 자료를 폴더와 파일로 오래 보관하다 보면 다음 문제가 반복됩니다.
