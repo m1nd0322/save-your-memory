@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Sequence
 
+from . import context_bundle
 from .config import ConfigurationError, Settings
 from .locking import IndexLock
 from .scanner import scan_tree
@@ -48,6 +49,7 @@ def _parser() -> argparse.ArgumentParser:
 
     lint_parser = subparsers.add_parser("lint", help="Check wiki consistency")
     lint_parser.add_argument("--json", action="store_true", dest="as_json")
+    context_bundle.add_parser(subparsers)
     return parser
 
 
@@ -209,6 +211,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "bundle":
+            settings = None if args.action in ("validate", "search") else _settings(args.env_file)
+            try:
+                _emit(context_bundle.run(args, settings), args.as_json)
+                return 0
+            except (ValueError, OSError, context_bundle.sqlite3.Error, context_bundle.zipfile.BadZipFile) as exc:
+                print(f"Bundle error: {exc}", file=sys.stderr)
+                return 2
         settings = _settings(args.env_file)
         if args.command == "index":
             return _run_index(settings, args.as_json, args.retry_unreadable)
